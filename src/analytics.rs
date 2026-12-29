@@ -41,6 +41,16 @@ pub struct AnalyticsEngine {
 }
 
 impl AnalyticsEngine {
+    /// Open an existing analytics database for reading; unlike [`new`],
+    /// this does not create the file.
+    pub fn open_existing(db_path: &str) -> Result<Self> {
+        if !std::path::Path::new(db_path).exists() {
+            anyhow::bail!("database not found: {}", db_path);
+        }
+        let conn = Connection::open(db_path)?;
+        Ok(AnalyticsEngine { conn })
+    }
+
     pub fn new(db_path: &str) -> Result<Self> {
         let conn = Connection::open(db_path)?;
         
@@ -339,5 +349,29 @@ impl AnalyticsEngine {
         }
         
         Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_existing_reports_a_missing_database_without_creating_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "llmprogram_missing_analytics_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("typo.db");
+        let err = match AnalyticsEngine::open_existing(db.to_str().unwrap()) {
+            Ok(_) => panic!("missing database should fail"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("database not found"), "{err}");
+        assert!(err.contains("typo.db"), "{err}");
+        assert!(!db.exists(), "the missing database must not be created");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

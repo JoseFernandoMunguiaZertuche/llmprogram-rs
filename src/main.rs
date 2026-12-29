@@ -249,7 +249,7 @@ async fn show_analytics(
     program_name: Option<&str>,
     model_name: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let analytics_engine = llmprogram::analytics::AnalyticsEngine::new(db_path)?;
+    let analytics_engine = llmprogram::analytics::AnalyticsEngine::open_existing(db_path)?;
     
     println!("=== LLM Call Statistics ===");
     let llm_stats = analytics_engine.get_llm_call_stats(program_name, model_name)?;

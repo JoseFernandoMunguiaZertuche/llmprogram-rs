@@ -14,6 +14,9 @@ use anyhow::Result;
 /// 
 /// * `Result<()>` - Ok if successful, Err if there was an error
 pub fn generate_dataset(database_path: &str, output_path: &str) -> Result<()> {
+    if !std::path::Path::new(database_path).exists() {
+        anyhow::bail!("database not found: {}", database_path);
+    }
     // Open the database
     let conn = Connection::open(database_path)?;
     
@@ -49,4 +52,28 @@ pub fn generate_dataset(database_path: &str, output_path: &str) -> Result<()> {
     println!("Dataset generated and saved to {}", output_path);
     
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_database_is_reported_and_not_created() {
+        let dir = std::env::temp_dir().join(format!(
+            "llmprogram_missing_db_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("missing.db");
+        let out = dir.join("out.jsonl");
+        let err = generate_dataset(db.to_str().unwrap(), out.to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("database not found"), "{err}");
+        assert!(err.contains("missing.db"), "{err}");
+        assert!(!db.exists(), "the missing database must not be created");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

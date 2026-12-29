@@ -506,21 +506,48 @@ impl LLMProgram {
         &self,
         inputs_list: &[HashMap<String, Value>],
     ) -> Result<Vec<Value>> {
-        use futures_util::stream::{self, StreamExt};
-        
-        // Process inputs in parallel with a maximum of 4 concurrent requests
-        let results: Vec<Result<Value>> = stream::iter(inputs_list)
-            .map(|inputs| self.run(inputs))
-            .buffer_unordered(4)
-            .collect()
-            .await;
-        
+        // Process inputs in parallel with a maximum of 4 concurrent requests,
+        // keeping the results in input order.
+        let results: Vec<Result<Value>> =
+            ordered_results(inputs_list, 4, |inputs| self.run(inputs)).await;
+
         // Collect results, propagating any errors
         let mut final_results = Vec::new();
         for result in results {
             final_results.push(result?);
         }
-        
+
         Ok(final_results)
+    }
+}
+
+/// Run `f` over `items` with at most `limit` futures in flight, returning
+/// the outputs in input order.
+async fn ordered_results<T, R, F, Fut, I>(items: I, limit: usize, f: F) -> Vec<R>
+where
+    I: IntoIterator<Item = T>,
+    F: Fn(T) -> Fut,
+    Fut: std::future::Future<Output = R>,
+{
+    use futures_util::stream::{self, StreamExt};
+
+    stream::iter(items).map(f).buffered(limit).collect().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn ordered_results_keeps_input_order() {
+        let items = vec![1u64, 2, 3, 4, 5];
+        let results = ordered_results(items, 4, |n| async move {
+            // Earlier inputs take longer, so completion order is reversed.
+            tokio::time::sleep(Duration::from_millis((6 - n) * 10)).await;
+            n * 10
+        })
+        .await;
+        assert_eq!(results, vec![10, 20, 30, 40, 50]);
     }
 }

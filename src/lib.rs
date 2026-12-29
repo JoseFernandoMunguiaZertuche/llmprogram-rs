@@ -1,8 +1,8 @@
-pub mod core;
-pub mod cli;
 pub mod analytics;
-pub mod yaml_generator;
+pub mod cli;
+pub mod core;
 pub mod dataset_generator;
+pub mod yaml_generator;
 
 pub use crate::core::program::LLMProgram;
 

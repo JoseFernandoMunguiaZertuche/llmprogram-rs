@@ -61,7 +61,7 @@ pub struct LLMProgram {
     pub config: ProgramConfig,
     tera: Tera,
     client: Client,
-    api_key: String,
+    api_key: Option<String>,
     base_url: String,
     redis_client: Option<RedisClient>,
     enable_cache: bool,
@@ -87,10 +87,9 @@ impl LLMProgram {
         tera.add_raw_template("template", &config.template)
             .map_err(|e| anyhow::anyhow!("Failed to add template to Tera: {}", e))?;
         
-        // Get API key from parameter, environment or default
-        let api_key = api_key
-            .or_else(|| env::var("OPENAI_API_KEY").ok())
-            .unwrap_or_else(|| "YOUR_API_KEY_HERE".to_string());
+        // Get the API key from the parameter or the environment; without
+        // one the Authorization header is omitted (#19).
+        let api_key = api_key.or_else(|| env::var("OPENAI_API_KEY").ok());
         
         // Set base URL from parameter, environment or default to OpenAI
         let base_url = base_url
@@ -326,14 +325,14 @@ impl LLMProgram {
         };
         
         // Make API call
-        let response = self.client
-            .post(&self.base_url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
-            .await
-            .context("Failed to send request to OpenAI API")?
+        let response = self.post_with_auth().json(&request).send().await
+            .context("Failed to send request to OpenAI API")?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED && self.api_key.is_none() {
+            return Err(anyhow::anyhow!(
+                "no API key set: pass api_key or set OPENAI_API_KEY"
+            ));
+        }
+        let response = response
             .json::<ChatCompletionResponse>()
             .await
             .context("Failed to parse response from OpenAI API")?;
@@ -460,14 +459,13 @@ impl LLMProgram {
         };
         
         // Make streaming API call
-        let response = self.client
-            .post(&self.base_url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
-            .await
+        let response = self.post_with_auth().json(&request).send().await
             .context("Failed to send request to OpenAI API")?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED && self.api_key.is_none() {
+            return Err(anyhow::anyhow!(
+                "no API key set: pass api_key or set OPENAI_API_KEY"
+            ));
+        }
         
         // Create a stream from the response
         let stream = response.bytes_stream()
@@ -502,6 +500,19 @@ impl LLMProgram {
         Ok(stream)
     }
     
+    /// POST to the configured endpoint with `Content-Type: application/json`
+    /// and, when an API key is set, the `Authorization` header.
+    fn post_with_auth(&self) -> reqwest::RequestBuilder {
+        let mut req = self
+            .client
+            .post(&self.base_url)
+            .header("Content-Type", "application/json");
+        if let Some(key) = &self.api_key {
+            req = req.header("Authorization", format!("Bearer {}", key));
+        }
+        req
+    }
+
     pub async fn batch_process(
         &self,
         inputs_list: &[HashMap<String, Value>],
@@ -522,5 +533,121 @@ impl LLMProgram {
         }
         
         Ok(final_results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn program_yaml() -> &'static str {
+        r#"name: demo
+description: demo program
+version: 1.0.0
+model:
+  provider: openai
+  name: gpt-4.1-mini
+  temperature: 0.0
+  max_tokens: 100
+  response_format: json_object
+system_prompt: "Answer in JSON."
+input_schema:
+  type: object
+  required: [text]
+  properties:
+    text: { type: string }
+output_schema:
+  type: object
+  required: [ok]
+  properties:
+    ok: { type: boolean }
+template: "Say {{text}}"
+"#
+    }
+
+    fn write_program(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "llmprogram_test_{}_{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let yaml = dir.join("prog.yaml");
+        std::fs::write(&yaml, program_yaml()).unwrap();
+        yaml
+    }
+
+    async fn run_against(addr: std::net::SocketAddr, yaml: &std::path::Path) -> Result<Value> {
+        let program = LLMProgram::new_with_options(
+            yaml.to_str().unwrap(),
+            None,
+            Some(format!("http://{}/v1/chat/completions", addr)),
+            false,
+            "",
+        )
+        .unwrap();
+        let mut inputs = HashMap::new();
+        inputs.insert("text".to_string(), Value::String("hi".to_string()));
+        program.run(&inputs).await
+    }
+
+    #[tokio::test]
+    async fn no_key_omits_the_authorization_header() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("OPENAI_API_KEY");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let header = req.split("\r\n\r\n").next().unwrap_or("").to_string();
+            let body =
+                r#"{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"}}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            header
+        });
+        let yaml = write_program("nocreds");
+        let out = run_against(addr, &yaml).await.unwrap();
+        assert_eq!(out["ok"], true);
+        let header = server.await.unwrap();
+        assert!(!header.contains("Authorization"), "{header}");
+    }
+
+    #[tokio::test]
+    async fn unauthorized_without_a_key_says_no_key_is_set() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("OPENAI_API_KEY");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await.unwrap();
+            let body = r#"{"error":{"message":"missing key"}}"#;
+            let response = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let yaml = write_program("401");
+        let err = run_against(addr, &yaml)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no API key set: pass api_key or set OPENAI_API_KEY"),
+            "{err}"
+        );
     }
 }

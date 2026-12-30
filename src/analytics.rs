@@ -1,6 +1,6 @@
-use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use anyhow::Result;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LLMCallStat {
@@ -43,7 +43,7 @@ pub struct AnalyticsEngine {
 impl AnalyticsEngine {
     pub fn new(db_path: &str) -> Result<Self> {
         let conn = Connection::open(db_path)?;
-
+        
         // Create tables if they don't exist
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS llm_calls (
@@ -80,12 +80,12 @@ impl AnalyticsEngine {
                 user_id TEXT,
                 cost_estimate REAL,
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );",
+            );"
         )?;
-
+        
         Ok(AnalyticsEngine { conn })
     }
-
+    
     pub fn track_llm_call(
         &self,
         program_name: &str,
@@ -98,7 +98,7 @@ impl AnalyticsEngine {
         user_id: &str,
     ) -> Result<()> {
         let id = uuid::Uuid::new_v4().to_string();
-
+        
         self.conn.execute(
             "INSERT INTO llm_calls 
             (id, program_name, model_name, prompt_tokens, completion_tokens, total_tokens, 
@@ -116,10 +116,10 @@ impl AnalyticsEngine {
                 user_id,
             ],
         )?;
-
+        
         Ok(())
     }
-
+    
     pub fn track_program_usage(
         &self,
         program_name: &str,
@@ -130,7 +130,7 @@ impl AnalyticsEngine {
         input_params: &str,
     ) -> Result<()> {
         let id = uuid::Uuid::new_v4().to_string();
-
+        
         self.conn.execute(
             "INSERT INTO program_usage 
             (id, program_name, execution_time_ms, success, error_message, user_id, input_params)
@@ -145,10 +145,10 @@ impl AnalyticsEngine {
                 input_params,
             ],
         )?;
-
+        
         Ok(())
     }
-
+    
     pub fn track_token_usage(
         &self,
         program_name: &str,
@@ -160,7 +160,7 @@ impl AnalyticsEngine {
         cost_estimate: f64,
     ) -> Result<()> {
         let id = uuid::Uuid::new_v4().to_string();
-
+        
         self.conn.execute(
             "INSERT INTO token_usage 
             (id, program_name, model_name, prompt_tokens, completion_tokens, total_tokens, 
@@ -177,10 +177,10 @@ impl AnalyticsEngine {
                 &cost_estimate.to_string(),
             ],
         )?;
-
+        
         Ok(())
     }
-
+    
     pub fn get_llm_call_stats(
         &self,
         program_name: Option<&str>,
@@ -196,30 +196,29 @@ impl AnalyticsEngine {
             AVG(execution_time_ms) as avg_execution_time_ms,
             SUM(CASE WHEN cache_hit = 'true' THEN 1 ELSE 0 END) as cache_hits,
             COUNT(DISTINCT user_id) as unique_users
-        FROM llm_calls"
-            .to_string();
-
+        FROM llm_calls".to_string();
+        
         let mut params: Vec<String> = Vec::new();
-
+        
         if program_name.is_some() || model_name.is_some() {
             query.push_str(" WHERE ");
             let mut conditions = Vec::new();
-
+            
             if let Some(pn) = program_name {
                 conditions.push("program_name = ?".to_string());
                 params.push(pn.to_string());
             }
-
+            
             if let Some(mn) = model_name {
                 conditions.push("model_name = ?".to_string());
                 params.push(mn.to_string());
             }
-
+            
             query.push_str(&conditions.join(" AND "));
         }
-
+        
         query.push_str(" GROUP BY program_name, model_name");
-
+        
         let mut stmt = self.conn.prepare(&query)?;
         let rows = stmt.query_map([], |row| {
             Ok(LLMCallStat {
@@ -234,15 +233,15 @@ impl AnalyticsEngine {
                 unique_users: row.get(8)?,
             })
         })?;
-
+        
         let mut stats = Vec::new();
         for row in rows {
             stats.push(row?);
         }
-
+        
         Ok(stats)
     }
-
+    
     pub fn get_program_usage_stats(
         &self,
         program_name: Option<&str>,
@@ -254,18 +253,17 @@ impl AnalyticsEngine {
             SUM(CASE WHEN success = 'false' THEN 1 ELSE 0 END) as failed_calls,
             AVG(execution_time_ms) as avg_execution_time_ms,
             COUNT(DISTINCT user_id) as unique_users
-        FROM program_usage"
-            .to_string();
-
+        FROM program_usage".to_string();
+        
         let mut params: Vec<String> = Vec::new();
-
+        
         if let Some(pn) = program_name {
             query.push_str(" WHERE program_name = ?");
             params.push(pn.to_string());
         }
-
+        
         query.push_str(" GROUP BY program_name");
-
+        
         let mut stmt = self.conn.prepare(&query)?;
         let rows = stmt.query_map([], |row| {
             Ok(ProgramUsageStat {
@@ -277,15 +275,15 @@ impl AnalyticsEngine {
                 unique_users: row.get(5)?,
             })
         })?;
-
+        
         let mut stats = Vec::new();
         for row in rows {
             stats.push(row?);
         }
-
+        
         Ok(stats)
     }
-
+    
     pub fn get_token_usage_stats(
         &self,
         program_name: Option<&str>,
@@ -299,30 +297,29 @@ impl AnalyticsEngine {
             SUM(completion_tokens) as total_completion_tokens,
             SUM(cost_estimate) as total_cost_estimate,
             COUNT(DISTINCT user_id) as unique_users
-        FROM token_usage"
-            .to_string();
-
+        FROM token_usage".to_string();
+        
         let mut params: Vec<String> = Vec::new();
-
+        
         if program_name.is_some() || model_name.is_some() {
             query.push_str(" WHERE ");
             let mut conditions = Vec::new();
-
+            
             if let Some(pn) = program_name {
                 conditions.push("program_name = ?".to_string());
                 params.push(pn.to_string());
             }
-
+            
             if let Some(mn) = model_name {
                 conditions.push("model_name = ?".to_string());
                 params.push(mn.to_string());
             }
-
+            
             query.push_str(&conditions.join(" AND "));
         }
-
+        
         query.push_str(" GROUP BY program_name, model_name");
-
+        
         let mut stmt = self.conn.prepare(&query)?;
         let rows = stmt.query_map([], |row| {
             Ok(TokenUsageStat {
@@ -335,12 +332,12 @@ impl AnalyticsEngine {
                 unique_users: row.get(6)?,
             })
         })?;
-
+        
         let mut stats = Vec::new();
         for row in rows {
             stats.push(row?);
         }
-
+        
         Ok(stats)
     }
 }

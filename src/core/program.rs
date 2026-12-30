@@ -1,18 +1,18 @@
-use crate::analytics::AnalyticsEngine;
 use crate::core::config::ProgramConfig;
 use crate::core::logger::SQLiteLogger;
-use anyhow::{Context as AnyhowContext, Result};
-use futures_util::StreamExt;
-use jsonschema::JSONSchema;
-use redis::AsyncCommands;
-use redis::Client as RedisClient;
-use reqwest::Client;
+use crate::analytics::AnalyticsEngine;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::env;
 use std::fs;
-use std::time::Instant;
 use tera::{Context, Tera};
+use jsonschema::JSONSchema;
+use reqwest::Client;
+use std::env;
+use redis::Client as RedisClient;
+use redis::AsyncCommands;
+use std::time::Instant;
+use futures_util::StreamExt;
+use anyhow::{Result, Context as AnyhowContext};
 
 // OpenAI API request/response structures
 #[derive(serde::Serialize)]
@@ -97,26 +97,24 @@ impl LLMProgram {
         // Pre-add the template to avoid adding it during rendering
         tera.add_raw_template("template", &config.template)
             .map_err(|e| anyhow::anyhow!("Failed to add template to Tera: {}", e))?;
-
+        
         // Get API key from parameter, environment or default
         let api_key = api_key
             .or_else(|| env::var("OPENAI_API_KEY").ok())
             .unwrap_or_else(|| "YOUR_API_KEY_HERE".to_string());
-
+        
         // Set base URL from parameter, environment or default to OpenAI
-        let base_url =
-            base_url.unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
-
+        let base_url = base_url
+            .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
+        
         // Create Redis client if caching is enabled
         let redis_client = if enable_cache {
-            Some(
-                RedisClient::open(redis_url)
-                    .map_err(|e| anyhow::anyhow!("Failed to connect to Redis: {}", e))?,
-            )
+            Some(RedisClient::open(redis_url)
+                .map_err(|e| anyhow::anyhow!("Failed to connect to Redis: {}", e))?)
         } else {
             None
         };
-
+        
         // Create logger
         let db_path = config.database.path.clone().unwrap_or_else(|| {
             // Default to program_path with .db extension
@@ -126,12 +124,13 @@ impl LLMProgram {
             }
             format!("{}.db", path)
         });
-        let logger = SQLiteLogger::new(&db_path).context("Failed to create logger")?;
-
+        let logger = SQLiteLogger::new(&db_path)
+            .context("Failed to create logger")?;
+        
         // Create analytics engine
         let analytics_engine = AnalyticsEngine::new("llmprogram_analytics.db")
             .context("Failed to create analytics engine")?;
-
+        
         Ok(LLMProgram {
             program_path: program_path.to_string(),
             config,
@@ -147,16 +146,17 @@ impl LLMProgram {
     }
 
     fn load_config(program_path: &str) -> Result<ProgramConfig> {
-        let content = fs::read_to_string(program_path).context("Failed to read program file")?;
-        let config: ProgramConfig =
-            serde_yaml::from_str(&content).context("Failed to parse YAML configuration")?;
+        let content = fs::read_to_string(program_path)
+            .context("Failed to read program file")?;
+        let config: ProgramConfig = serde_yaml::from_str(&content)
+            .context("Failed to parse YAML configuration")?;
         Ok(config)
     }
 
     pub fn validate_input(&self, input: &Value) -> Result<(), Vec<String>> {
         let schema = JSONSchema::compile(&self.config.input_schema)
             .map_err(|e| vec![format!("Schema compilation error: {:?}", e)])?;
-
+        
         let result: Result<(), Vec<String>> = match schema.validate(input) {
             Ok(_) => Ok(()),
             Err(errors) => {
@@ -167,14 +167,14 @@ impl LLMProgram {
                 Err(error_messages)
             }
         };
-
+        
         result
     }
 
     pub fn validate_output(&self, output: &Value) -> Result<(), Vec<String>> {
         let schema = JSONSchema::compile(&self.config.output_schema)
             .map_err(|e| vec![format!("Schema compilation error: {:?}", e)])?;
-
+        
         let result: Result<(), Vec<String>> = match schema.validate(output) {
             Ok(_) => Ok(()),
             Err(errors) => {
@@ -185,14 +185,12 @@ impl LLMProgram {
                 Err(error_messages)
             }
         };
-
+        
         result
     }
 
     pub fn render_template(&self, context: &Context) -> Result<String> {
-        let rendered = self
-            .tera
-            .render("template", context)
+        let rendered = self.tera.render("template", context)
             .map_err(|e| anyhow::anyhow!("Template rendering failed: {}", e))?;
         Ok(rendered)
     }
@@ -200,7 +198,7 @@ impl LLMProgram {
     fn generate_cache_key(&self, user_prompt: &str, _inputs: &HashMap<String, Value>) -> String {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
-
+        
         let mut hasher = DefaultHasher::new();
         user_prompt.hash(&mut hasher);
         format!("{:x}", hasher.finish())
@@ -210,19 +208,12 @@ impl LLMProgram {
         if !self.enable_cache || self.redis_client.is_none() {
             return Ok(None);
         }
-
-        let mut conn = self
-            .redis_client
-            .as_ref()
-            .unwrap()
-            .get_async_connection()
-            .await
+        
+        let mut conn = self.redis_client.as_ref().unwrap().get_async_connection().await
             .map_err(|e| anyhow::anyhow!("Failed to get Redis connection: {}", e))?;
-        let cached: Option<String> = conn
-            .get(cache_key)
-            .await
+        let cached: Option<String> = conn.get(cache_key).await
             .map_err(|e| anyhow::anyhow!("Failed to get value from Redis: {}", e))?;
-
+        
         if let Some(cached_str) = cached {
             let cached_value: Value = serde_json::from_str(&cached_str)
                 .context("Failed to parse cached value as JSON")?;
@@ -236,107 +227,94 @@ impl LLMProgram {
         if !self.enable_cache || self.redis_client.is_none() {
             return Ok(());
         }
-
-        let mut conn = self
-            .redis_client
-            .as_ref()
-            .unwrap()
-            .get_async_connection()
-            .await
+        
+        let mut conn = self.redis_client.as_ref().unwrap().get_async_connection().await
             .map_err(|e| anyhow::anyhow!("Failed to get Redis connection: {}", e))?;
-        let value_str =
-            serde_json::to_string(value).context("Failed to serialize value to JSON")?;
+        let value_str = serde_json::to_string(value)
+            .context("Failed to serialize value to JSON")?;
         // Cache for 1 hour (3600 seconds)
-        let _: () = conn
-            .set_ex(cache_key, value_str, 3600)
-            .await
+        let _: () = conn.set_ex(cache_key, value_str, 3600).await
             .map_err(|e| anyhow::anyhow!("Failed to set value in Redis: {}", e))?;
         Ok(())
     }
 
     pub async fn run(&self, inputs: &HashMap<String, Value>) -> Result<Value> {
         let start_time = Instant::now();
-
+        
         // Convert HashMap to Value for validation
-        let input_value =
-            serde_json::to_value(inputs).context("Failed to convert inputs to JSON value")?;
-
+        let input_value = serde_json::to_value(inputs)
+            .context("Failed to convert inputs to JSON value")?;
+        
         // Validate input
         self.validate_input(&input_value)
             .map_err(|errors| anyhow::anyhow!("Input validation failed: {:?}", errors))?;
-
+        
         // Create context for template rendering
         let mut context = Context::new();
         for (key, value) in inputs {
             context.insert(key, &value);
         }
-
+        
         // Render template
         let user_prompt = self.render_template(&context)?;
-
+        
         // Generate cache key
         let cache_key = self.generate_cache_key(&user_prompt, inputs);
-
+        
         // Try to get from cache first
         let cache_hit = if let Some(cached_result) = self.get_from_cache(&cache_key).await? {
             let execution_time = start_time.elapsed().as_secs_f64();
             let execution_time_ms = (execution_time * 1000.0) as u32;
-
+            
             // Log the cached execution
             let response_metadata = serde_json::json!({
                 "cache_hit": true,
                 "cache_source": "redis"
             });
-
-            self.logger
-                .log_execution(
-                    &input_value,
-                    &cached_result,
-                    &user_prompt,
-                    &serde_json::to_string(&cached_result)
-                        .context("Failed to serialize cached result")?,
-                    &self.config.version,
-                    &response_metadata,
-                    execution_time,
-                )
-                .context("Failed to log cached execution")?;
-
+            
+            self.logger.log_execution(
+                &input_value,
+                &cached_result,
+                &user_prompt,
+                &serde_json::to_string(&cached_result)
+                    .context("Failed to serialize cached result")?,
+                &self.config.version,
+                &response_metadata,
+                execution_time,
+            ).context("Failed to log cached execution")?;
+            
             // Track analytics for cache hit
             let program_name = std::path::Path::new(&self.program_path)
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("unknown");
-
-            self.analytics_engine
-                .track_llm_call(
-                    program_name,
-                    &self.config.model.name,
-                    None,
-                    None,
-                    None,
-                    execution_time_ms,
-                    true,
-                    "unknown",
-                )
-                .context("Failed to track LLM call analytics")?;
-
-            self.analytics_engine
-                .track_program_usage(
-                    program_name,
-                    execution_time_ms,
-                    true,
-                    None,
-                    "unknown",
-                    &serde_json::to_string(&input_value)
-                        .context("Failed to serialize input params")?,
-                )
-                .context("Failed to track program usage analytics")?;
-
+                
+            self.analytics_engine.track_llm_call(
+                program_name,
+                &self.config.model.name,
+                None,
+                None,
+                None,
+                execution_time_ms,
+                true,
+                "unknown",
+            ).context("Failed to track LLM call analytics")?;
+            
+            self.analytics_engine.track_program_usage(
+                program_name,
+                execution_time_ms,
+                true,
+                None,
+                "unknown",
+                &serde_json::to_string(&input_value)
+                    .context("Failed to serialize input params")?,
+            ).context("Failed to track program usage analytics")?;
+            
             return Ok(cached_result);
         } else {
             false
         };
-
+        
         // Prepare API request
         let request = ChatCompletionRequest {
             model: self.config.model.name.clone(),
@@ -357,10 +335,9 @@ impl LLMProgram {
             },
             stream: false,
         };
-
+        
         // Make API call
-        let response = self
-            .client
+        let response = self.client
             .post(&self.base_url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
@@ -371,19 +348,19 @@ impl LLMProgram {
             .json::<ChatCompletionResponse>()
             .await
             .context("Failed to parse response from OpenAI API")?;
-
+        
         // Parse response content as JSON
         let content = first_choice_content(&response)?;
-        let response_json: Value =
-            serde_json::from_str(content).context("Failed to parse response content as JSON")?;
-
+        let response_json: Value = serde_json::from_str(content)
+            .context("Failed to parse response content as JSON")?;
+        
         // Validate output
         self.validate_output(&response_json)
             .map_err(|errors| anyhow::anyhow!("Output validation failed: {:?}", errors))?;
-
+        
         // Save to cache
         self.save_to_cache(&cache_key, &response_json).await?;
-
+        
         // Log the execution
         let execution_time = start_time.elapsed().as_secs_f64();
         let execution_time_ms = (execution_time * 1000.0) as u32;
@@ -391,94 +368,87 @@ impl LLMProgram {
             "cache_hit": cache_hit,
             "usage": response.usage
         });
-
-        self.logger
-            .log_execution(
-                &input_value,
-                &response_json,
-                &user_prompt,
-                content,
-                &self.config.version,
-                &response_metadata,
-                execution_time,
-            )
-            .context("Failed to log execution")?;
-
+        
+        self.logger.log_execution(
+            &input_value,
+            &response_json,
+            &user_prompt,
+            content,
+            &self.config.version,
+            &response_metadata,
+            execution_time,
+        ).context("Failed to log execution")?;
+        
         // Track analytics
         let program_name = std::path::Path::new(&self.program_path)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown");
-
+            
         if let Some(usage) = &response.usage {
             // Track LLM call and token usage
-            self.analytics_engine
-                .track_llm_call(
-                    program_name,
-                    &self.config.model.name,
-                    Some(usage.prompt_tokens),
-                    Some(usage.completion_tokens),
-                    Some(usage.total_tokens),
-                    execution_time_ms,
-                    false,
-                    "unknown",
-                )
-                .context("Failed to track LLM call analytics")?;
-
+            self.analytics_engine.track_llm_call(
+                program_name,
+                &self.config.model.name,
+                Some(usage.prompt_tokens),
+                Some(usage.completion_tokens),
+                Some(usage.total_tokens),
+                execution_time_ms,
+                false,
+                "unknown",
+            ).context("Failed to track LLM call analytics")?;
+            
             // Calculate cost estimate (simplified)
             // GPT-4 pricing as of 2023: $0.03/1K prompt tokens, $0.06/1K completion tokens
-            let cost_estimate = (usage.prompt_tokens as f64 / 1000.0) * 0.03
-                + (usage.completion_tokens as f64 / 1000.0) * 0.06;
-
-            self.analytics_engine
-                .track_token_usage(
-                    program_name,
-                    &self.config.model.name,
-                    usage.prompt_tokens,
-                    usage.completion_tokens,
-                    usage.total_tokens,
-                    "unknown",
-                    cost_estimate,
-                )
-                .context("Failed to track token usage analytics")?;
-        }
-
-        // Track program usage
-        self.analytics_engine
-            .track_program_usage(
+            let cost_estimate = (usage.prompt_tokens as f64 / 1000.0) * 0.03 +
+                (usage.completion_tokens as f64 / 1000.0) * 0.06;
+            
+            self.analytics_engine.track_token_usage(
                 program_name,
-                execution_time_ms,
-                true,
-                None,
+                &self.config.model.name,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.total_tokens,
                 "unknown",
-                &serde_json::to_string(&input_value).context("Failed to serialize input params")?,
-            )
-            .context("Failed to track program usage analytics")?;
-
+                cost_estimate,
+            ).context("Failed to track token usage analytics")?;
+        }
+        
+        // Track program usage
+        self.analytics_engine.track_program_usage(
+            program_name,
+            execution_time_ms,
+            true,
+            None,
+            "unknown",
+            &serde_json::to_string(&input_value)
+                .context("Failed to serialize input params")?,
+        ).context("Failed to track program usage analytics")?;
+        
         Ok(response_json)
     }
-
+    
     pub async fn stream(
         &self,
         inputs: &HashMap<String, Value>,
     ) -> Result<impl futures_util::Stream<Item = Result<Value>>> {
         // Convert HashMap to Value for validation
-        let input_value =
-            serde_json::to_value(inputs).context("Failed to convert inputs to JSON value")?;
-
+        let input_value = serde_json::to_value(inputs)
+            .context("Failed to convert inputs to JSON value")?;
+        
         // Validate input
         self.validate_input(&input_value)
             .map_err(|errors| anyhow::anyhow!("Input validation failed: {:?}", errors))?;
-
+        
         // Create context for template rendering
         let mut context = Context::new();
         for (key, value) in inputs {
             context.insert(key, &value);
         }
-
+        
         // Render template
         let user_prompt = self.render_template(&context)?;
-
+        
         // Prepare API request with streaming enabled
         let request = ChatCompletionRequest {
             model: self.config.model.name.clone(),
@@ -499,10 +469,9 @@ impl LLMProgram {
             },
             stream: true,
         };
-
+        
         // Make streaming API call
-        let response = self
-            .client
+        let response = self.client
             .post(&self.base_url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
@@ -510,60 +479,59 @@ impl LLMProgram {
             .send()
             .await
             .context("Failed to send request to OpenAI API")?;
-
+        
         // Create a stream from the response
-        let stream = response.bytes_stream().map(|result| {
-            match result {
-                Ok(bytes) => {
-                    // Try to parse as JSON
-                    match serde_json::from_slice::<ChatCompletionResponse>(&bytes) {
-                        Ok(response) => {
-                            if let Some(delta) =
-                                response.choices.first().and_then(|c| c.delta.as_ref())
-                            {
+        let stream = response.bytes_stream()
+            .map(|result| {
+                match result {
+                    Ok(bytes) => {
+                        // Try to parse as JSON
+                        match serde_json::from_slice::<ChatCompletionResponse>(&bytes) {
+                            Ok(response) => {
+                                if let Some(delta) = response.choices.first().and_then(|c| c.delta.as_ref()) {
+                                    Ok(serde_json::json!({
+                                        "type": "content",
+                                        "data": delta.content
+                                    }))
+                                } else {
+                                    Err(anyhow::anyhow!("Invalid response format"))
+                                }
+                            }
+                            Err(_) => {
+                                // If not valid JSON, return as raw content
                                 Ok(serde_json::json!({
-                                    "type": "content",
-                                    "data": delta.content
+                                    "type": "raw",
+                                    "data": String::from_utf8_lossy(&bytes)
                                 }))
-                            } else {
-                                Err(anyhow::anyhow!("Invalid response format"))
                             }
                         }
-                        Err(_) => {
-                            // If not valid JSON, return as raw content
-                            Ok(serde_json::json!({
-                                "type": "raw",
-                                "data": String::from_utf8_lossy(&bytes)
-                            }))
-                        }
                     }
+                    Err(e) => Err(anyhow::anyhow!(e)),
                 }
-                Err(e) => Err(anyhow::anyhow!(e)),
-            }
-        });
-
+            });
+        
         Ok(stream)
     }
-
+    
     pub async fn batch_process(
         &self,
         inputs_list: &[HashMap<String, Value>],
     ) -> Result<Vec<Value>> {
         use futures_util::stream::{self, StreamExt};
-
+        
         // Process inputs in parallel with a maximum of 4 concurrent requests
         let results: Vec<Result<Value>> = stream::iter(inputs_list)
             .map(|inputs| self.run(inputs))
             .buffer_unordered(4)
             .collect()
             .await;
-
+        
         // Collect results, propagating any errors
         let mut final_results = Vec::new();
         for result in results {
             final_results.push(result?);
         }
-
+        
         Ok(final_results)
     }
 }

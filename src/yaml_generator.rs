@@ -1,21 +1,21 @@
 use crate::core::program::LLMProgram;
-use anyhow::{Context as AnyhowContext, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use anyhow::{Result, Context as AnyhowContext};
 
 /// Generate an LLM program YAML file based on a description using an AI assistant.
-///
+/// 
 /// # Arguments
-///
+/// 
 /// * `description` - A detailed description of what the LLM program should do
 /// * `example_input` - Optional example of the input the program will receive
 /// * `example_output` - Optional example of the output the program should generate
 /// * `output_path` - Optional path to output the YAML file (defaults to stdout)
 /// * `api_key` - Optional OpenAI API key (defaults to OPENAI_API_KEY env var)
-///
+/// 
 /// # Returns
-///
+/// 
 /// * `Result<()>` - Ok if successful, Err if there was an error
 pub async fn generate_yaml_program(
     description: &str,
@@ -100,23 +100,14 @@ template: |
 
     // Prepare inputs for the YAML generator
     let mut generator_inputs = HashMap::new();
-    generator_inputs.insert(
-        "description".to_string(),
-        Value::String(description.to_string()),
-    );
-
+    generator_inputs.insert("description".to_string(), Value::String(description.to_string()));
+    
     if let Some(input) = example_input {
-        generator_inputs.insert(
-            "example_input".to_string(),
-            Value::String(input.to_string()),
-        );
+        generator_inputs.insert("example_input".to_string(), Value::String(input.to_string()));
     }
-
+    
     if let Some(output) = example_output {
-        generator_inputs.insert(
-            "example_output".to_string(),
-            Value::String(output.to_string()),
-        );
+        generator_inputs.insert("example_output".to_string(), Value::String(output.to_string()));
     }
 
     // Create a temporary file for the YAML generator config
@@ -128,26 +119,23 @@ template: |
     let program = LLMProgram::new_with_options(
         temp_config_path,
         api_key.map(|s| s.to_string()),
-        None, // Use default base URL
-        true, // Enable cache
+        None,  // Use default base URL
+        true,  // Enable cache
         "redis://localhost:6379",
-    )
-    .context("Failed to create YAML generator program")?;
+    ).context("Failed to create YAML generator program")?;
 
-    let result = program
-        .run(&generator_inputs)
-        .await
+    let result = program.run(&generator_inputs).await
         .context("Failed to run YAML generator program")?;
 
     // Extract the YAML content
-    let yaml_content = result
-        .get("yaml_content")
+    let yaml_content = result.get("yaml_content")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("YAML generator did not return yaml_content"))?;
 
     // Output the YAML content
     if let Some(path) = output_path {
-        fs::write(path, yaml_content).context("Failed to write generated YAML to file")?;
+        fs::write(path, yaml_content)
+            .context("Failed to write generated YAML to file")?;
         println!("YAML program generated and saved to {}", path);
     } else {
         println!("{}", yaml_content);

@@ -1,7 +1,7 @@
-use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
+use anyhow::Result;
 
 pub struct SQLiteLogger {
     conn: Connection,
@@ -10,7 +10,7 @@ pub struct SQLiteLogger {
 impl SQLiteLogger {
     pub fn new(db_path: &str) -> Result<Self> {
         let conn = Connection::open(db_path)?;
-
+        
         // Create the table if it doesn't exist
         conn.execute(
             "CREATE TABLE IF NOT EXISTS program_logs (
@@ -26,10 +26,10 @@ impl SQLiteLogger {
             )",
             [],
         )?;
-
+        
         Ok(SQLiteLogger { conn })
     }
-
+    
     pub fn log_execution(
         &self,
         function_input: &Value,
@@ -45,7 +45,7 @@ impl SQLiteLogger {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs_f64();
-
+            
         self.conn.execute(
             "INSERT INTO program_logs 
             (id, timestamp, function_input, function_output, llm_input, llm_output, 
@@ -63,7 +63,7 @@ impl SQLiteLogger {
                 &execution_time.to_string(),
             ],
         )?;
-
+        
         Ok(())
     }
 }
